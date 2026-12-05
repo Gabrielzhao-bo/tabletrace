@@ -1,3 +1,4 @@
+from typing import Literal
 from fastapi import FastAPI
 import httpx
 app = FastAPI()
@@ -238,13 +239,24 @@ def nearby_restaurants(
         "unknown_route_count": unknown_route_count,
         "restaurants": restaurants,
     }
+class NearbyDiningRequest(DiningRequest):
+    previous_max_walk_minutes: int | None = Field(
+        default=None, strict=True, ge=1, le=60
+    )
+
 
 class NearbySearchArguments(BaseModel):
-    max_walk_minutes: int = Field(strict=True, ge=1, le=60)
+    intent: Literal["search", "clarify", "unsupported"]
+    max_walk_minutes: int | None = Field(
+        default=None, strict=True, ge=1, le=60
+    )
+
+
+
 
 
 @app.post("/api/agent/nearby-restaurants")
-def agent_nearby_restaurants(request: DiningRequest):
+def agent_nearby_restaurants(request: NearbyDiningRequest):
     gemini_key = os.getenv("GEMINI_API_KEY")
     if not gemini_key:
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is missing.")
@@ -261,13 +273,22 @@ def agent_nearby_restaurants(request: DiningRequest):
     try:
         response = client.chat.completions.create(
             model="gemini-3.5-flash-lite",
-            messages=[
+                        messages=[
                 {
                     "role": "system",
-                    "content": (
-                        "Call search_near_ohio_union with the user's maximum walking "
-                        "time in whole minutes. Convert hours to minutes if needed. "
-                        "When no walking limit is given, use 15 minutes."
+                                        "content": (
+                        "Classify the request for a restaurant search near Ohio Union. "
+                        "Use intent='search' for a restaurant search or a clear "
+                        "update to the walking limit. For example, 'actually, make "
+                        "it five' updates an existing walking limit to five minutes. "
+                        "For a clear search without a walking limit, reuse the "
+                        "previous limit if one exists, otherwise use 15 minutes. "
+                        "Use intent='clarify' if the request is too vague to act on. "
+                        "Use intent='unsupported' for booking, payments, or searches "
+                        "centered somewhere other than Ohio Union. "
+                        "Only include max_walk_minutes for intent='search'. "
+                        f"Previous walking limit in minutes: "
+                        f"{request.previous_max_walk_minutes}."
                     ),
                 },
                 {"role": "user", "content": request.message},
@@ -278,12 +299,16 @@ def agent_nearby_restaurants(request: DiningRequest):
                     "function": {
                         "name": "search_near_ohio_union",
                         "description": "Search restaurants within a walking limit of Ohio Union.",
-                        "parameters": {
+                                                "parameters": {
                             "type": "object",
                             "properties": {
+                                "intent": {
+                                    "type": "string",
+                                    "enum": ["search", "clarify", "unsupported"],
+                                },
                                 "max_walk_minutes": {"type": "integer"},
                             },
-                            "required": ["max_walk_minutes"],
+                            "required": ["intent"],
                         },
                     },
                 }
@@ -304,12 +329,29 @@ def agent_nearby_restaurants(request: DiningRequest):
             continue
 
         try:
-            arguments = NearbySearchArguments.model_validate_json(call.function.arguments)
+            arguments = NearbySearchArguments.model_validate_json(
+                call.function.arguments
+            )
         except ValidationError as error:
             raise HTTPException(
                 status_code=422,
-                detail="Please request a walking limit between 1 and 60 minutes.",
+                detail="Invalid search parameters. Try a walking limit from 1 to 60 minutes.",
             ) from error
+
+        if arguments.intent == "unsupported":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "TableTrace can find restaurants and walking routes near "
+                    "Ohio Union. Restaurant reservations are unavailable."
+                ),
+            )
+
+        if arguments.intent == "clarify" or arguments.max_walk_minutes is None:
+            raise HTTPException(
+                status_code=422,
+                detail="What walking limit should I use from Ohio Union?",
+            )
 
         result = nearby_restaurants(arguments.max_walk_minutes)
         return {
@@ -318,9 +360,13 @@ def agent_nearby_restaurants(request: DiningRequest):
                 "model": response.model,
                 "tool": call.function.name,
                 "arguments": arguments.model_dump(),
+                "previous_max_walk_minutes": request.previous_max_walk_minutes,
                 "candidate_count": result["candidate_count"],
                 "matched_count": len(result["restaurants"]),
             },
         }
 
-    raise HTTPException(status_code=502, detail="Gemini returned no nearby search tool call.")
+    raise HTTPException(
+        status_code=502,
+        detail="Gemini returned no nearby search tool call.",
+    )

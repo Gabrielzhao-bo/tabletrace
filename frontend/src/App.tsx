@@ -1,3 +1,4 @@
+import SampleDemo from './SampleDemo'
 import NearbySearch from './NearbySearch'
 import { useState, type FormEvent } from 'react'
 
@@ -136,9 +137,19 @@ export default function App() {
     }
   }
 
+   if (import.meta.env.MODE === 'public-demo') {
+    return (
+      <main style={{ maxWidth: 760, margin: '0 auto', padding: 24 }}>
+        <h1>TableTrace</h1>
+        <SampleDemo />
+      </main>
+    )
+  }
+
   return (
     <main style={{ maxWidth: 900, margin: '0 auto', padding: 24 }}>
       <h1>TableTrace</h1>
+            <SampleDemo />
             <NearbySearch />
             <details style={{ marginTop: 32, textAlign: 'left' }}>
         <summary>Retrieval comparison · Sample data</summary>

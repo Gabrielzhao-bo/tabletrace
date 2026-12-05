@@ -9,6 +9,7 @@ type NearbyResult = {
     model: string
     tool: string
     arguments: { max_walk_minutes: number }
+    previous_max_walk_minutes: number | null
     candidate_count: number
     matched_count: number
   }
@@ -33,6 +34,7 @@ function walkingDirections(address: string) {
 
 export default function NearbySearch() {
   const [minutes, setMinutes] = useState('15')
+    const [previousLimit, setPreviousLimit] = useState<number | null>(null)
     const [request, setRequest] = useState(
     'Find restaurants within a ten-minute walk of Ohio Union.',
   )
@@ -57,7 +59,10 @@ export default function NearbySearch() {
         ? await fetch('/api/agent/nearby-restaurants', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: request.trim() }),
+                        body: JSON.stringify({
+              message: request.trim(),
+              previous_max_walk_minutes: previousLimit,
+            }),
           })
         : await fetch(`/api/nearby-restaurants?${params}`)
       const data = await response.json()
@@ -72,6 +77,7 @@ export default function NearbySearch() {
       }
 
       setResult(data)
+            setPreviousLimit(data.max_walk_minutes)
       setStatus('')
     } catch {
       setStatus('Could not reach the search API. Check the Python terminal.')
@@ -124,6 +130,12 @@ export default function NearbySearch() {
       {result?.trace && (
         <details style={{ textAlign: 'left', marginTop: 16 }}>
           <summary>Nearby search tool trace</summary>
+                    {result.trace.previous_max_walk_minutes != null && (
+            <p>
+              Walking limit: {result.trace.previous_max_walk_minutes} →{' '}
+              {result.trace.arguments.max_walk_minutes} minutes
+            </p>
+          )}
           <p>Model: {result.trace.model}</p>
           <p>Tool: {result.trace.tool}</p>
           <pre>{JSON.stringify(result.trace.arguments, null, 2)}</pre>
