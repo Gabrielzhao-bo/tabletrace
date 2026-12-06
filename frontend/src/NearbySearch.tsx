@@ -1,6 +1,19 @@
+import './search-panels.css'
 import { useState, type FormEvent } from 'react'
 
+type ChatFilters = {
+  max_walk_minutes: number
+  cuisine: string
+  min_rating: number | null
+}
+
+type ChatMessage = {
+  role: 'user' | 'assistant'
+  text: string
+}
+
 type NearbyResult = {
+  applied_filters?: ChatFilters
   origin: string
   max_walk_minutes: number
   candidate_count: number
@@ -18,7 +31,21 @@ type NearbyResult = {
     address: string | null
     walk_seconds: number
     walk_minutes: number
+    rating?: number | null
+    rating_count?: number | null
   }[]
+}
+const embedKey = import.meta.env.VITE_GOOGLE_MAPS_EMBED_KEY
+
+function walkingMap(address: string) {
+  const params = new URLSearchParams({
+    key: embedKey,
+    origin: 'Ohio Union, 1739 N High St, Columbus, OH',
+    destination: address,
+    mode: 'walking',
+  })
+
+  return `https://www.google.com/maps/embed/v1/directions?${params}`
 }
 
 function walkingDirections(address: string) {
@@ -35,50 +62,77 @@ function walkingDirections(address: string) {
 export default function NearbySearch() {
   const [minutes, setMinutes] = useState('15')
     const [previousLimit, setPreviousLimit] = useState<number | null>(null)
-    const [request, setRequest] = useState(
-    'Find restaurants within a ten-minute walk of Ohio Union.',
-  )
+      const [request, setRequest] = useState('')
+  const [chat, setChat] = useState<ChatMessage[]>([])
+  const [previousFilters, setPreviousFilters] = useState<ChatFilters | null>(null)
+   
   const [result, setResult] = useState<NearbyResult | null>(null)
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
+  const [selectedRoute, setSelectedRoute] = useState<number | null>(null)
 
-    async function search(
+  async function search(
     event: FormEvent<HTMLFormElement>,
-    mode: 'manual' | 'gemini' = 'manual',
+    mode: 'manual' | 'gemini',
   ) {
     event.preventDefault()
-    if (loading || (mode === 'gemini' && !request.trim())) return
+    const message = request.trim()
+    if (loading || (mode === 'gemini' && !message)) return
 
     setLoading(true)
-    setResult(null)
     setStatus('Searching near Ohio Union…')
+
+    if (mode === 'gemini') {
+      setChat((messages) => [...messages, { role: 'user', text: message }])
+      setRequest('')
+    }
 
     try {
       const params = new URLSearchParams({ max_walk_minutes: minutes })
-      const response = mode === 'gemini'
-        ? await fetch('/api/agent/nearby-restaurants', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-              message: request.trim(),
-              previous_max_walk_minutes: previousLimit,
-            }),
-          })
-        : await fetch(`/api/nearby-restaurants?${params}`)
-      const data = await response.json()
+      const response =
+        mode === 'gemini'
+          ? await fetch('/api/agent/nearby-restaurants', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message,
+                previous_filters: previousFilters,
+              }),
+            })
+          : await fetch(`/api/nearby-restaurants?${params}`)
 
       if (!response.ok) {
+        const error = await response.json().catch(() => null)
+        const detail = error?.detail
         setStatus(
-          typeof data.detail === 'string'
-            ? data.detail
+          typeof detail === 'string'
+            ? detail
             : `Search failed (HTTP ${response.status}).`,
         )
         return
       }
 
+      const data: NearbyResult = await response.json()
+      setSelectedRoute(null)
       setResult(data)
-            setPreviousLimit(data.max_walk_minutes)
       setStatus('')
+
+      if (mode === 'gemini' && data.applied_filters) {
+        const filters = data.applied_filters
+        setPreviousFilters(filters)
+
+        const cuisine = filters.cuisine === 'any' ? 'Any cuisine' : filters.cuisine
+        const rating = filters.min_rating === null
+          ? 'any rating'
+          : `${filters.min_rating}+ stars`
+
+        const count = data.restaurants.length
+        const text = count === 0
+          ? `No matches. ${cuisine} · ${filters.max_walk_minutes} min · ${rating}. Try a longer walk or a lower rating.`
+          : `Showing ${count} matches. ${cuisine} · ${filters.max_walk_minutes} min · ${rating}.`
+
+        setChat((messages) => [...messages, { role: 'assistant', text }])
+      }
     } catch {
       setStatus('Could not reach the search API. Check the Python terminal.')
     } finally {
@@ -86,11 +140,13 @@ export default function NearbySearch() {
     }
   }
 
-  return (
-    <section aria-labelledby="nearby-heading">
+
+  
+     return (
+    <section className="search-panel" aria-labelledby="nearby-heading">
       <h2 id="nearby-heading">Restaurants near Ohio Union</h2>
 
-                 <form onSubmit={(event) => search(event, 'manual')}>
+      <form onSubmit={(event) => search(event, 'manual')}>
         <label>
           Maximum walk (minutes){' '}
           <input
@@ -107,95 +163,144 @@ export default function NearbySearch() {
         </button>
       </form>
 
-      <form onSubmit={(event) => search(event, 'gemini')}>
-        <p>
-          <label htmlFor="ohio-union-request">
-            Describe your walking limit from Ohio Union
-          </label>
-          <br />
-          <input
-            id="ohio-union-request"
-            value={request}
-            onChange={(event) => setRequest(event.target.value)}
-            maxLength={500}
-            required
-            style={{ width: '100%', maxWidth: 540 }}
-          />
-        </p>
-        <button type="submit" disabled={loading || !request.trim()}>
-          Search with Gemini
-        </button>
-      </form>
+      <div className="nearby-layout">
+        <div className="dining-chat">
+          <h3>Dining assistant</h3>
 
-      {result?.trace && (
-        <details style={{ textAlign: 'left', marginTop: 16 }}>
-          <summary>Nearby search tool trace</summary>
-                    {result.trace.previous_max_walk_minutes != null && (
-            <p>
-              Walking limit: {result.trace.previous_max_walk_minutes} →{' '}
-              {result.trace.arguments.max_walk_minutes} minutes
-            </p>
-          )}
-          <p>Model: {result.trace.model}</p>
-          <p>Tool: {result.trace.tool}</p>
-          <pre>{JSON.stringify(result.trace.arguments, null, 2)}</pre>
-          <p>
-            {result.trace.matched_count} matches from{' '}
-            {result.trace.candidate_count} Google Places candidates.
-          </p>
-        </details>
-      )}
-      <div role="status">
-        {status}
-        {result && (
-          <p>
-            {result.restaurants.length} of {result.candidate_count} candidates
-            within {result.max_walk_minutes} minutes of {result.origin}.
-            {result.unknown_route_count > 0 &&
-              ` Walking time unavailable for ${result.unknown_route_count}.`}
-          </p>
-        )}
-      </div>
+          <div className="dining-chat-log" role="log" aria-label="Dining chat">
+            {chat.map((message, index) => (
+              <p
+                key={index}
+                className={`dining-message dining-message-${message.role}`}
+              >
+                <strong>{message.role === 'user' ? 'You' : 'TableTrace'}</strong>
+                {' · '}
+                {message.text}
+              </p>
+            ))}
+          </div>
 
-      {result && (
-        <div style={{ textAlign: 'left' }}>
-          <p><small translate="no">Google Maps</small></p>
-
-          {result.restaurants.length === 0 && (
-            <p>No candidates match this walking limit.</p>
-          )}
-
-          {result.restaurants.map((restaurant, index) => (
-            <article
-              key={`${restaurant.name}-${restaurant.address}-${index}`}
-              style={{
-                border: '1px solid #ccc',
-                borderRadius: 12,
-                padding: 16,
-                marginBottom: 12,
-              }}
-            >
-              <h3>{restaurant.name ?? 'Unnamed restaurant'}</h3>
-              <p>
-  Estimated walk: {Math.floor(Math.ceil(restaurant.walk_seconds) / 60)} min{' '}
-  {Math.ceil(restaurant.walk_seconds) % 60} sec
-</p>
-              {restaurant.address && (
-                <>
-                  <p>{restaurant.address}</p>
-                  <a
-                    href={walkingDirections(restaurant.address)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Open walking directions in Google Maps
-                  </a>
-                </>
-              )}
-            </article>
-          ))}
+          <form
+            className="dining-chat-form"
+            onSubmit={(event) => search(event, 'gemini')}
+          >
+            <input
+              aria-label="Message the dining assistant"
+              placeholder="Korean food within 20 minutes, at least 4.3 stars"
+              value={request}
+              onChange={(event) => setRequest(event.target.value)}
+              maxLength={500}
+              required
+            />
+            <button type="submit" disabled={loading || !request.trim()}>
+              {loading ? 'Searching…' : 'Send'}
+            </button>
+          </form>
         </div>
-      )}
+
+        <div className="nearby-results">
+          <div role="status">
+            {status}
+            {result && (
+              <p>
+                {result.restaurants.length} of {result.candidate_count} candidates
+                within {result.max_walk_minutes} minutes of {result.origin}.
+                {result.unknown_route_count > 0 &&
+                  ` Walking time unavailable for ${result.unknown_route_count}.`}
+              </p>
+            )}
+          </div>
+
+          {result?.trace && (
+            <details>
+              <summary>Nearby search tool trace</summary>
+              {result.trace.previous_max_walk_minutes != null && (
+                <p>
+                  Walking limit: {result.trace.previous_max_walk_minutes} →{' '}
+                  {result.trace.arguments.max_walk_minutes} minutes
+                </p>
+              )}
+              <p>Model: {result.trace.model}</p>
+              <p>Tool: {result.trace.tool}</p>
+              <pre>{JSON.stringify(result.trace.arguments, null, 2)}</pre>
+              <p>
+                {result.trace.matched_count} matches from{' '}
+                {result.trace.candidate_count} Google Places candidates.
+              </p>
+            </details>
+          )}
+
+          {result && (
+            <>
+              <p><small translate="no">Google Maps</small></p>
+
+              {result.restaurants.length === 0 && (
+                <p>No restaurants match these filters.</p>
+              )}
+
+              {result.restaurants.map((restaurant, index) => {
+                const seconds = Math.ceil(restaurant.walk_seconds)
+                const address = restaurant.address
+                const routeOpen = selectedRoute === index
+
+                return (
+                  <article key={`${restaurant.name}-${address}-${index}`}>
+                    <h3>{restaurant.name ?? 'Unnamed restaurant'}</h3>
+                    <p>
+                      Estimated walk: {Math.floor(seconds / 60)} min{' '}
+                      {seconds % 60} sec
+                    </p>
+                    <p>
+                      {restaurant.rating != null
+                        ? `Google rating: ${restaurant.rating.toFixed(1)}/5`
+                        : 'Google rating unavailable'}
+                      {restaurant.rating_count != null &&
+                        ` · ${restaurant.rating_count.toLocaleString()} ratings`}
+                    </p>
+
+                    {address && (
+                      <>
+                        <p>{address}</p>
+                        <a
+                          href={walkingDirections(address)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Open walking directions in Google Maps
+                        </a>
+
+                        {embedKey && (
+                          <>
+                            <button
+                              type="button"
+                              className="route-button"
+                              aria-expanded={routeOpen}
+                              onClick={() => setSelectedRoute(routeOpen ? null : index)}
+                            >
+                              {routeOpen ? 'Hide walking route' : 'Preview walking route'}
+                            </button>
+
+                            {routeOpen && (
+                              <iframe
+                                className="route-map"
+                                title={`Walking directions to ${restaurant.name ?? address}`}
+                                src={walkingMap(address)}
+                                loading="lazy"
+                                referrerPolicy="strict-origin-when-cross-origin"
+                                allowFullScreen
+                              />
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </article>
+                )
+              })}
+            </>
+          )}
+        </div>
+      </div>
     </section>
   )
 }

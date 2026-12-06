@@ -1,3 +1,4 @@
+import TasteRecommendations from './TasteRecommendations'
 import SampleDemo from './SampleDemo'
 import NearbySearch from './NearbySearch'
 import { useState, type FormEvent } from 'react'
@@ -151,6 +152,7 @@ export default function App() {
       <h1>TableTrace</h1>
             <SampleDemo />
             <NearbySearch />
+                  <TasteRecommendations />
             <details style={{ marginTop: 32, textAlign: 'left' }}>
         <summary>Retrieval comparison · Sample data</summary>
         <p>

@@ -1,4 +1,8 @@
-from typing import Literal
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from typing import Annotated, Literal
 from fastapi import FastAPI
 import httpx
 app = FastAPI()
@@ -164,6 +168,8 @@ def agent_compare(request: DiningRequest):
 @app.get("/api/nearby-restaurants")
 def nearby_restaurants(
     max_walk_minutes: int = Query(default=15, ge=1, le=60),
+    cuisine: Literal["any", "korean", "japanese", "chinese", "mexican", "italian"] = "any",
+    min_rating: Annotated[float | None, Query(ge=1, le=5)] = None,
 ):
     api_key = os.getenv("GOOGLE_MAPS_API_KEY")
     if not api_key:
@@ -177,15 +183,16 @@ def nearby_restaurants(
             headers={
                 "X-Goog-Api-Key": api_key,
                 "X-Goog-FieldMask": (
-                    "places.displayName,places.formattedAddress,routingSummaries"
+                    "places.displayName,places.formattedAddress,"
+"places.rating,places.userRatingCount,routingSummaries"
                 ),
             },
             json={
-                "includedTypes": ["restaurant"],
-                "maxResultCount": 10,
+                "includedTypes": ["restaurant" if cuisine == "any" else f"{cuisine}_restaurant"],
+"maxResultCount": 20,
                 "rankPreference": "DISTANCE",
                 "locationRestriction": {
-                    "circle": {"center": ohio_union, "radius": 2000.0}
+                    "circle": {"center": ohio_union, "radius": 5000.0}
                 },
                 "routingParameters": {
                     "origin": ohio_union,
@@ -223,11 +230,17 @@ def nearby_restaurants(
         if walk_seconds > max_walk_minutes * 60:
             continue
 
+        rating = place.get("rating")
+        if min_rating is not None and (rating is None or rating < min_rating):
+         continue
+
         restaurants.append({
             "name": place.get("displayName", {}).get("text"),
             "address": place.get("formattedAddress"),
             "walk_seconds": walk_seconds,
             "walk_minutes": round(walk_seconds / 60, 1),
+                     "rating": rating,
+         "rating_count": place.get("userRatingCount"),
         })
 
     restaurants.sort(key=lambda restaurant: restaurant["walk_seconds"])
@@ -237,12 +250,19 @@ def nearby_restaurants(
         "max_walk_minutes": max_walk_minutes,
         "candidate_count": len(places),
         "unknown_route_count": unknown_route_count,
-        "restaurants": restaurants,
+             "restaurants": restaurants[:20],
     }
+class NearbyChatFilters(BaseModel):
+    max_walk_minutes: int = Field(strict=True, ge=1, le=60)
+    cuisine: Literal["any", "korean", "japanese", "chinese", "mexican", "italian"] = "any"
+    min_rating: float | None = Field(default=None, ge=1, le=5)
+
+
 class NearbyDiningRequest(DiningRequest):
     previous_max_walk_minutes: int | None = Field(
         default=None, strict=True, ge=1, le=60
     )
+    previous_filters: NearbyChatFilters | None = None
 
 
 class NearbySearchArguments(BaseModel):
@@ -250,6 +270,8 @@ class NearbySearchArguments(BaseModel):
     max_walk_minutes: int | None = Field(
         default=None, strict=True, ge=1, le=60
     )
+    cuisine: Literal["any", "korean", "japanese", "chinese", "mexican", "italian"] = "any"
+    min_rating: float | None = Field(default=None, ge=1, le=5)
 
 
 
@@ -262,6 +284,10 @@ def agent_nearby_restaurants(request: NearbyDiningRequest):
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is missing.")
     if not os.getenv("GOOGLE_MAPS_API_KEY"):
         raise HTTPException(status_code=503, detail="GOOGLE_MAPS_API_KEY is missing.")
+    
+    previous = request.previous_filters or NearbyChatFilters(
+        max_walk_minutes=request.previous_max_walk_minutes or 15
+    )
 
     client = OpenAI(
         api_key=gemini_key,
@@ -276,19 +302,19 @@ def agent_nearby_restaurants(request: NearbyDiningRequest):
                         messages=[
                 {
                     "role": "system",
-                                        "content": (
-                        "Classify the request for a restaurant search near Ohio Union. "
-                        "Use intent='search' for a restaurant search or a clear "
-                        "update to the walking limit. For example, 'actually, make "
-                        "it five' updates an existing walking limit to five minutes. "
-                        "For a clear search without a walking limit, reuse the "
-                        "previous limit if one exists, otherwise use 15 minutes. "
-                        "Use intent='clarify' if the request is too vague to act on. "
-                        "Use intent='unsupported' for booking, payments, or searches "
-                        "centered somewhere other than Ohio Union. "
-                        "Only include max_walk_minutes for intent='search'. "
-                        f"Previous walking limit in minutes: "
-                        f"{request.previous_max_walk_minutes}."
+                                                            "content": (
+                        "Classify the user's request for restaurant search near Ohio Union. "
+                        "Use intent='search' for a restaurant search or a clear filter update. "
+                        "Use intent='clarify' if the request is too vague. "
+                        "Use intent='unsupported' for reservations, payments, or a different origin. "
+                        "For a search, return the complete set of search filters. "
+                        "Update only the filters the user asks to change. "
+                        "'Make it Japanese' changes only cuisine. "
+                        "'Actually, make it five' changes only the walking limit. "
+                        "'Any cuisine' sets cuisine to 'any'. "
+                        "'Any rating' clears min_rating. Omit min_rating when it is unset. "
+                        "If a requested cuisine is outside the supported choices, use clarify. "
+                        f"Previous filters: {previous.model_dump_json()}."
                     ),
                 },
                 {"role": "user", "content": request.message},
@@ -307,6 +333,14 @@ def agent_nearby_restaurants(request: NearbyDiningRequest):
                                     "enum": ["search", "clarify", "unsupported"],
                                 },
                                 "max_walk_minutes": {"type": "integer"},
+                                                                "cuisine": {
+                                    "type": "string",
+                                    "enum": [
+                                        "any", "korean", "japanese",
+                                        "chinese", "mexican", "italian",
+                                    ],
+                                },
+                                "min_rating": {"type": "number"},
                             },
                             "required": ["intent"],
                         },
@@ -353,9 +387,14 @@ def agent_nearby_restaurants(request: NearbyDiningRequest):
                 detail="What walking limit should I use from Ohio Union?",
             )
 
-        result = nearby_restaurants(arguments.max_walk_minutes)
+        applied_filters = NearbyChatFilters(
+            max_walk_minutes=arguments.max_walk_minutes,
+            cuisine=arguments.cuisine,
+            min_rating=arguments.min_rating,
+        )
+        result = nearby_restaurants(**applied_filters.model_dump())
         return {
-            **result,
+            **result,            "applied_filters": applied_filters.model_dump(),
             "trace": {
                 "model": response.model,
                 "tool": call.function.name,
@@ -370,3 +409,224 @@ def agent_nearby_restaurants(request: NearbyDiningRequest):
         status_code=502,
         detail="Gemini returned no nearby search tool call.",
     )
+SHORTLIST_DB = Path(__file__).with_name("shortlist.sqlite3")
+SAMPLE_RESTAURANT_IDS = {
+    "maple-counter",
+    "campus-bowl",
+    "high-street-kitchen",
+}
+
+
+class ShortlistRequest(BaseModel):
+    restaurant_id: str
+
+
+def open_shortlist():
+    connection = sqlite3.connect(SHORTLIST_DB)
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shortlist (
+            restaurant_id TEXT PRIMARY KEY
+        )
+        """
+    )
+    return connection
+
+
+@app.post("/api/shortlist")
+def save_to_shortlist(request: ShortlistRequest):
+    if request.restaurant_id not in SAMPLE_RESTAURANT_IDS:
+        raise HTTPException(status_code=404, detail="Sample restaurant not found.")
+
+    with closing(open_shortlist()) as connection:
+        with connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO shortlist (restaurant_id)
+                VALUES (?)
+                ON CONFLICT (restaurant_id) DO NOTHING
+                """,
+                (request.restaurant_id,),
+            )
+
+    return {
+        "restaurant_id": request.restaurant_id,
+        "created": cursor.rowcount == 1,
+    }
+
+
+@app.get("/api/shortlist")
+def get_shortlist():
+    with closing(open_shortlist()) as connection:
+        rows = connection.execute(
+            "SELECT restaurant_id FROM shortlist ORDER BY restaurant_id"
+        ).fetchall()
+
+    return {"restaurant_ids": [row[0] for row in rows]}
+
+SAMPLE_FAVORITE = {"name": "Friday Noodle Bar", "vibes": {"quiet", "casual"}}
+
+SAMPLE_DINING_PROFILE = [
+    {
+        "id": "maple-counter",
+        "name": "Maple Counter",
+        "walk_seconds": 150,
+        "vibes": {"casual", "lively"},
+        "ratings": {"alex": 4},
+    },
+    {
+        "id": "campus-bowl",
+        "name": "Campus Bowl",
+        "walk_seconds": 300,
+        "vibes": {"quiet", "casual"},
+        "ratings": {"alex": 4},
+    },
+    {
+        "id": "high-street-kitchen",
+        "name": "High Street Kitchen",
+        "walk_seconds": 302,
+        "vibes": {"quiet", "casual"},
+        "ratings": {"alex": 5},
+    },
+]
+
+
+@app.get("/api/sample/recommendations")
+def sample_recommendations(
+    max_walk_minutes: int = Query(default=5, ge=1, le=60),
+    min_alex_rating: int = Query(default=4, ge=1, le=5),
+):
+    matches = []
+    excluded = []
+
+    for restaurant in SAMPLE_DINING_PROFILE:
+        walk_seconds = restaurant["walk_seconds"]
+        over_by = walk_seconds - max_walk_minutes * 60
+        alex_rating = restaurant["ratings"].get("alex")
+
+        if over_by > 0:
+            excluded.append({
+                "name": restaurant["name"],
+                "reason": f"Walking limit exceeded by {over_by} seconds.",
+            })
+            continue
+
+        if alex_rating is None or alex_rating < min_alex_rating:
+            excluded.append({
+                "name": restaurant["name"],
+                "reason": f"No Alex rating of {min_alex_rating} or higher.",
+            })
+            continue
+
+        shared_vibes = sorted(restaurant["vibes"] & SAMPLE_FAVORITE["vibes"])
+        matches.append({
+            "id": restaurant["id"],
+            "name": restaurant["name"],
+            "walk_seconds": walk_seconds,
+            "alex_rating": alex_rating,
+            "shared_vibes": shared_vibes,
+        })
+
+    matches.sort(
+        key=lambda row: (
+            -len(row["shared_vibes"]),
+            -row["alex_rating"],
+            row["walk_seconds"],
+        )
+    )
+
+    return {
+        "favorite": SAMPLE_FAVORITE["name"],
+        "max_walk_minutes": max_walk_minutes,
+        "matches": matches,
+        "excluded": excluded,
+    }
+class TasteSearchArguments(BaseModel):
+    max_walk_minutes: int = Field(strict=True, ge=1, le=60)
+    min_alex_rating: int = Field(strict=True, ge=1, le=5)
+
+
+@app.post("/api/agent/sample-recommendations")
+def agent_sample_recommendations(request: DiningRequest):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="GEMINI_API_KEY is missing.")
+
+    client = OpenAI(
+        api_key=api_key,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        timeout=20.0,
+        max_retries=0,
+    )
+
+    try:
+        response = client.chat.completions.create(
+            model="gemini-3.5-flash-lite",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Call recommend_from_friday_favorite. Extract the maximum "
+                        "walking time in whole minutes and Alex's minimum rating "
+                        "on a five-star scale. Use 5 minutes if no limit is given. "
+                        "Use 4 stars if no rating is specified. Interpret "
+                        "'Alex gave it five stars' as a minimum rating of 5."
+                    ),
+                },
+                {"role": "user", "content": request.message},
+            ],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "recommend_from_friday_favorite",
+                        "description": "Rank sample restaurants using the diner's Friday favorite.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "max_walk_minutes": {"type": "integer"},
+                                "min_alex_rating": {"type": "integer"},
+                            },
+                            "required": ["max_walk_minutes", "min_alex_rating"],
+                        },
+                    },
+                }
+            ],
+            tool_choice="required",
+        )
+    except OpenAIError as error:
+        print(f"Gemini taste search failed: {type(error).__name__}")
+        raise HTTPException(status_code=502, detail="Gemini request failed.") from error
+
+    tool_calls = response.choices[0].message.tool_calls if response.choices else []
+    for call in tool_calls or []:
+        if call.type != "function" or call.function.name != "recommend_from_friday_favorite":
+            continue
+
+        try:
+            arguments = TasteSearchArguments.model_validate_json(call.function.arguments)
+        except ValidationError as error:
+            raise HTTPException(
+                status_code=422,
+                detail="Use a walking limit of 1–60 minutes and a rating of 1–5 stars.",
+            ) from error
+
+        result = sample_recommendations(
+            max_walk_minutes=arguments.max_walk_minutes,
+            min_alex_rating=arguments.min_alex_rating,
+        )
+        return {
+            **result,
+            "trace": {
+                "tool": call.function.name,
+                "arguments": arguments.model_dump(),
+                "matched_count": len(result["matches"]),
+            },
+        }
+
+    raise HTTPException(status_code=502, detail="Gemini returned no recommendation tool call.")
+
+frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+if frontend_dist.is_dir():
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")

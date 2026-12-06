@@ -1,0 +1,153 @@
+.search-panel {
+  margin: 24px 0;
+  padding: clamp(18px, 4vw, 32px);
+  border: 1px solid #ded9d0;
+  border-radius: 20px;
+  background: #fcfaf6;
+  color: #25221d;
+  text-align: left;
+}
+
+.search-panel h2 {
+  margin: 0 0 8px;
+  color: inherit;
+}
+
+.search-panel form + form {
+  margin-top: 16px;
+}
+
+.search-panel input,
+.search-panel textarea {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 9px 12px;
+  border: 1px solid #a9a49b;
+  border-radius: 8px;
+  background: white;
+  color: #25221d;
+  font: inherit;
+}
+
+.search-panel button {
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #842b3b;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+
+.search-panel button:not(:disabled):hover {
+  background: #66202c;
+}
+
+.search-panel :is(button, input, textarea, summary, a):focus-visible {
+  outline: 3px solid #842b3b;
+  outline-offset: 3px;
+}
+
+.search-panel button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.search-panel article,
+.search-panel ol > li {
+  margin-block: 12px;
+  padding: 16px;
+  border: 1px solid #ded9d0;
+  border-radius: 12px;
+  background: white;
+}
+
+.search-panel summary {
+  cursor: pointer;
+}
+
+.route-button {
+  display: block;
+  margin-top: 12px;
+}
+
+.route-map {
+  display: block;
+  width: 100%;
+  height: 340px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 12px;
+}
+
+.dining-chat {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid #ded9d0;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.dining-chat h3 {
+  margin: 0 0 10px;
+}
+
+.dining-chat-log {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.dining-message {
+  width: fit-content;
+  max-width: 90%;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dining-message-user {
+  justify-self: end;
+  background: #f5e4e8;
+}
+
+.dining-message-assistant {
+  background: #f1eee8;
+}
+
+.dining-chat-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.dining-chat-form input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.nearby-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  align-items: start;
+  gap: 24px;
+  margin-top: 24px;
+}
+
+.nearby-layout > .dining-chat {
+  margin-top: 0;
+}
+
+.nearby-results {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .nearby-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
