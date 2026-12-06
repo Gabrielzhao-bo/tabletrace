@@ -61,8 +61,8 @@ function walkingDirections(address: string) {
 
 export default function NearbySearch() {
   const [minutes, setMinutes] = useState('15')
-    const [previousLimit, setPreviousLimit] = useState<number | null>(null)
-      const [request, setRequest] = useState('')
+
+  const [request, setRequest] = useState('')
   const [chat, setChat] = useState<ChatMessage[]>([])
   const [previousFilters, setPreviousFilters] = useState<ChatFilters | null>(null)
    
